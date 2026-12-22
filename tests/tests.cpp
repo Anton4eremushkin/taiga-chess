@@ -1,4 +1,5 @@
 #include "board.hpp"
+#include "book.hpp"
 #include "evaluate.hpp"
 #include "search.hpp"
 
@@ -82,6 +83,54 @@ void testRules() {
     check(evaluate(Board::start()) == 8, "Evaluation symmetry");
 }
 
+void testBook() {
+    OpeningBook book; // конструктор проверяет каждый ход всех вариантов
+    check(book.lookup(Board::start()).uci() == "e2e4", "Book first move");
+    check(book.lookup(play(Board::start(), "d2d4")).uci() == "d7d5", "Book reply");
+    check(!book.lookup(play(Board::start(), "a2a3")), "Out of book");
+    Board transposed = Board::start();
+    for (auto text : {"g1f3", "e7e5", "e2e4"}) transposed = play(transposed, text);
+    check(book.lookup(transposed).uci() == "b8c6", "Book transposition");
+}
+
+void testExchange() {
+    auto see = [](const Board& board, const std::string& text) {
+        auto move = board.parseMove(text);
+        check(bool(move), "Invalid capture " + text);
+        return exchange(board, *move);
+    };
+    auto trap = fen("3r3k/8/8/3p4/8/8/3Q4/4K3 w - - 0 1");
+    check(see(trap, "d2d5") == value[Pawn] - value[Queen], "Poisoned pawn");
+    auto pinned = fen("4k3/8/4p3/3p4/8/8/3Q4/4R1K1 w - - 0 1");
+    check(see(pinned, "d2d5") == value[Pawn], "Pinned defender");
+    auto battery = fen("3r3k/8/8/3p4/8/8/3R4/3R2K1 w - - 0 1");
+    check(see(battery, "d2d5") == value[Pawn], "X-ray recapture");
+    auto ep = fen("3r3k/8/8/3pP3/8/8/8/4K3 w - d6 0 1");
+    check(see(ep, "e5d6") == 0, "Equal en passant exchange");
+    auto promote = fen("1r5k/P7/8/8/8/8/8/4K3 w - - 0 1");
+    check(see(promote, "a7b8q") == value[Rook] + value[Queen] - value[Pawn], "Promotion gain");
+
+    for (const Board& board : {Board::start(), trap, pinned, battery, ep, promote,
+                              fen("7k/5K2/6Q1/8/8/8/8/8 b - - 0 1")}) {
+        std::vector<Move> expected;
+        for (auto m : board.candidates())
+            if (m.promotion || board.victim(m)) expected.push_back(m);
+        check(board.candidates(true) == expected, "Tactical move generation");
+        check(board.hasLegalMove() == !board.legalMoves().empty(), "Fast stalemate check");
+    }
+}
+
+void testEvaluation() {
+    auto white = fen("7k/8/3P4/2K5/8/8/8/8 w - - 0 1");
+    auto black = fen("8/8/8/8/2k5/3p4/8/7K b - - 0 1");
+    check(evaluate(white) == evaluate(black), "Mirrored passed pawns");
+    auto far = fen("7k/8/3P4/8/8/2K5/8/8 w - - 0 1");
+    check(evaluate(white) > evaluate(far), "King supporting passed pawn");
+    auto close = fen("7k/8/5K2/8/8/8/8/R7 w - - 0 1");
+    auto distant = fen("7k/8/8/8/8/2K5/8/R7 w - - 0 1");
+    check(evaluate(close) > evaluate(distant), "King helps rook");
+}
+
 void testSearch() {
     Search search(1);
     Limits limits;
@@ -119,6 +168,9 @@ int main() {
     try {
         testPerft();
         testRules();
+        testBook();
+        testExchange();
+        testEvaluation();
         testSearch();
         std::cout << "All tests passed\n";
     } catch (const std::exception& error) {

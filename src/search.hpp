@@ -19,6 +19,7 @@ struct Limits {
     int softMs = -1; // пора перестать начинать новые итерации
     int hardMs = -1; // пора прервать даже текущую итерацию
     bool infinite = false;
+    bool gameClock = false; // турнирная партия без дополнительных лимитов поиска
     bool restricted = false;
     std::vector<Move> allowed;
 };

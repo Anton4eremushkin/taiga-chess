@@ -1,4 +1,5 @@
 #include "search.hpp"
+#include "book.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -10,6 +11,10 @@
 
 namespace {
 using namespace chess;
+
+// На общем турнирном компьютере процесс может ждать своей очереди на CPU.
+// Оставляем запас даже на последних ходах длинной блицпартии.
+constexpr int DefaultOverhead = 100;
 
 // Интерфейс и поиск могут отвечать одновременно. Блокируем сразу строку,
 // иначе readyok может вклиниться в середину сообщения info.
@@ -67,8 +72,10 @@ Limits readLimits(std::istringstream& input, const Board& board, int overhead) {
     Limits limits;
     int white = -1, black = -1, winc = 0, binc = 0, moves = 30, fixed = -1;
     bool readingMoves = false;
+    bool analysis = false;
     std::string token;
     while (input >> token) {
+        if (token == "depth" || token == "nodes" || token == "mate") analysis = true;
         if (token == "wtime") input >> white;
         else if (token == "btime") input >> black;
         else if (token == "winc") input >> winc;
@@ -101,6 +108,7 @@ Limits readLimits(std::istringstream& input, const Board& board, int overhead) {
     if (fixed >= 0) {
         limits.softMs = limits.hardMs = fixed - std::min(overhead, fixed / 5);
     } else if (time >= 0) {
+        limits.gameClock = !analysis && !limits.restricted;
         int safe = std::max(0, time - overhead);
         int share = safe / std::max(1, moves);
         int increment = std::clamp(inc, 0, safe) / 4 * 3;
@@ -114,7 +122,9 @@ Limits readLimits(std::istringstream& input, const Board& board, int overhead) {
 class Uci {
     Game game;
     Search search;
-    int overhead = 25;
+    OpeningBook book;
+    bool ownBook = true;
+    int overhead = DefaultOverhead;
     std::atomic<bool> stop{false};
     std::thread worker;
     bool bounded = false;
@@ -133,6 +143,9 @@ class Uci {
         }
         int value;
         if (name == "Clear Hash") search.clear();
+        else if (name == "OwnBook") {
+            if (input >> token) ownBook = token == "true";
+        }
         else if (input >> value) {
             if (name == "Hash") search.resize(std::clamp(value, 1, 256));
             if (name == "Move Overhead") overhead = std::clamp(value, 0, 1000);
@@ -140,6 +153,17 @@ class Uci {
     }
 
     void go(Limits limits) {
+        // При повторном появлении позиции решаем самостоятельно, стоит
+        // ли повторять ходы. Лимиты анализа всегда идут в обычный поиск.
+        const auto& past = game.previous;
+        if (ownBook && limits.gameClock && game.board.halfmoves() < 16
+            && std::find(past.begin(), past.end(), game.board.key()) == past.end()) {
+            if (Move move = book.lookup(game.board)) {
+                send("info string book " + move.uci());
+                send("bestmove " + move.uci());
+                return;
+            }
+        }
         stop = false;
         bounded = !limits.infinite && (limits.depth < MaxDepth || limits.nodes || limits.hardMs >= 0);
         worker = std::thread([this, limits] {
@@ -161,10 +185,12 @@ public:
             std::string command;
             input >> command;
             if (command == "uci") {
-                send("id name Taiga 1.1\n"
+                send("id name Taiga 1.2\n"
+                     "option name OwnBook type check default true\n"
                      "option name Hash type spin default 16 min 1 max 256\n"
                      "option name Clear Hash type button\n"
-                     "option name Move Overhead type spin default 25 min 0 max 1000\nuciok");
+                     "option name Move Overhead type spin default "
+                     + std::to_string(DefaultOverhead) + " min 0 max 1000\nuciok");
             } else if (command == "isready") {
                 send("readyok");
             } else if (command == "stop") {

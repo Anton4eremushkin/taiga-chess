@@ -140,24 +140,47 @@ void Board::setEp(int target) {
     }
 }
 
-bool Board::attacked(int sq, int by) const {
+// accept решает, подходит ли найденная фигура. Для проверки шаха достаточно
+// первой атаки, для размена нужно ещё исключить связки и сравнить цены.
+template<class Accept>
+static bool findAttacker(const Board& board, int sq, int by, Accept accept) {
     // Идём от цели к возможным нападающим. Для пешки направление обратное.
     for (int from : {sq - 16 * by - 1, sq - 16 * by + 1})
-        if (onBoard(from) && at(from) == by * Pawn) return true;
+        if (onBoard(from) && board.at(from) == by * Pawn && accept(from)) return true;
     for (int step : knightSteps)
-        if (onBoard(sq + step) && at(sq + step) == by * Knight) return true;
+        if (onBoard(sq + step) && board.at(sq + step) == by * Knight && accept(sq + step)) return true;
 
     for (int i = 0; i < 8; ++i) {
         int step = directions[i];
         for (int pos = sq + step; onBoard(pos); pos += step) {
-            int piece = by * at(pos);
+            int piece = by * board.at(pos);
             if (!piece) continue;
-            if (piece == Queen || piece == (i < 4 ? Rook : Bishop)) return true;
-            if (piece == King && pos == sq + step) return true;
+            bool slider = piece == Queen || piece == (i < 4 ? Rook : Bishop);
+            if ((slider || (piece == King && pos == sq + step)) && accept(pos)) return true;
             break;  // первая фигура закрывает луч
         }
     }
     return false;
+}
+
+bool Board::attacked(int sq, int by) const {
+    return findAttacker(*this, sq, by, [](int) { return true; });
+}
+
+Move Board::cheapestCapture(int target) const {
+    Move best;
+    int cheapest = King + 1; // типы в enum Piece идут в порядке возрастания цены
+    findAttacker(*this, target, side, [&](int from) {
+        int type = side * at(from);
+        if (type >= cheapest) return false;
+        bool promotes = type == Pawn && (rankOf(target) == 0 || rankOf(target) == 7);
+        Move move{from, target, promotes ? Queen : Empty};
+        if (!after(move).legalAfterMove()) return false;
+        best = move;
+        cheapest = type;
+        return type <= Knight; // пешки и кони проверяются первыми
+    });
+    return best;
 }
 
 void Board::castles(std::vector<Move>& moves) const {
@@ -175,9 +198,9 @@ void Board::castles(std::vector<Move>& moves) const {
         moves.push_back({home, home - 2});
 }
 
-std::vector<Move> Board::candidates() const {
+std::vector<Move> Board::candidates(bool tacticalOnly) const {
     std::vector<Move> moves;
-    moves.reserve(48);
+    moves.reserve(tacticalOnly ? 8 : 48);
     for (int from = 0; from < 120; ++from) {
         int piece = side * at(from);
         if (piece <= 0) continue;
@@ -191,7 +214,8 @@ std::vector<Move> Board::candidates() const {
                 } else moves.push_back({from, to});
             };
 
-            if (!at(from + step)) {
+            bool promotes = rankOf(from) == (side == White ? 6 : 1);
+            if ((!tacticalOnly || promotes) && !at(from + step)) {
                 addPawn(from + step);
                 if (rankOf(from) == (side == White ? 1 : 6) && !at(from + 2 * step))
                     moves.push_back({from, from + 2 * step});
@@ -207,11 +231,11 @@ std::vector<Move> Board::candidates() const {
             int step = piece == Knight ? knightSteps[i] : directions[i];
             for (int to = from + step; onBoard(to); to += step) {
                 if (side * at(to) > 0) break;
-                moves.push_back({from, to});
+                if (!tacticalOnly || at(to)) moves.push_back({from, to});
                 if (at(to) || piece == Knight || piece == King) break;
             }
         }
-        if (piece == King) castles(moves);
+        if (!tacticalOnly && piece == King) castles(moves);
     }
     return moves;
 }
@@ -264,6 +288,21 @@ bool Board::hasNonPawnMaterial() const {
         int piece = side * at(sq);
         if (piece >= Knight && piece <= Queen) return true;
     }
+    return false;
+}
+
+bool Board::hasLegalMove() const {
+    // На границе поиска часто нужен только ответ «есть ли хоть один ход?».
+    // Один законный шаг пешкой исключает пат без построения полного списка.
+    for (int from = 16; from < 104; ++from) {
+        if (at(from) != side * Pawn) continue;
+        int to = from + 16 * side;
+        if (at(to)) continue;
+        bool promotes = rankOf(to) == 0 || rankOf(to) == 7;
+        if (after({from, to, promotes ? Queen : Empty}).legalAfterMove()) return true;
+    }
+    for (Move move : candidates())
+        if (after(move).legalAfterMove()) return true;
     return false;
 }
 

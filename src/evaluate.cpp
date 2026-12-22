@@ -18,6 +18,23 @@ struct Score {
     }
 };
 
+// Таблицы ценности полей (PST) в миттельшпиле. Строки идут от своего
+// края к чужому. Столбцы a, b, c, d зеркально повторяются на h, g, f, e.
+// Пешке полезно занять центр, коню особенно невыгодны углы.
+constexpr int pawnTable[8][4] = {
+    { 0,  0,  0,  0}, { 4,  8,  8, -8}, { 2,  6, 12, 14}, { 0,  8, 20, 36},
+    { 4, 10, 22, 40}, {12, 20, 30, 44}, {36, 40, 44, 48}, { 0,  0,  0,  0}
+};
+constexpr int knightTable[8][4] = {
+    {-60,-36,-30,-24}, {-36,-20,-12, -6}, {-24, -8,  2,  4}, {-18, -4,  8, 14},
+    {-14,  0, 12, 18}, {-18, -2, 10, 16}, {-30,-16, -4,  0}, {-56,-38,-24,-20}
+};
+
+// Сколько ходов нужно королю без препятствий. Диагональ меняет сразу обе координаты.
+int distance(int a, int b) {
+    return std::max(std::abs(fileOf(a) - fileOf(b)), std::abs(rankOf(a) - rankOf(b)));
+}
+
 struct Pawns {
     // Крайние столбцы всегда пусты, поэтому у a и h тоже есть два соседа.
     int count[10]{};
@@ -53,8 +70,7 @@ int mobility(const Board& board, int sq, int type, int side, Attack& attack) {
         int step = type == Knight ? knightSteps[i] : directions[i];
         for (int to = sq + step; onBoard(to); to += step) {
             if (board.at(to) * side > 0) break;
-            if (std::abs(fileOf(to) - fileOf(king)) <= 1
-                && std::abs(rankOf(to) - rankOf(king)) <= 1) ++hits;
+            if (distance(to, king) <= 1) ++hits;
             ++count;
             if (board.at(to) || type == Knight) break;
         }
@@ -68,11 +84,25 @@ int mobility(const Board& board, int sq, int type, int side, Attack& attack) {
 
 } // namespace
 
+// SEE (Static Exchange Evaluation). Первое взятие задано, затем каждая
+// сторона может взять самой дешёвой доступной фигурой или остановиться.
+// После хода заново смотрим вдоль лучей: за слоном мог открыться ферзь
+// или ещё один слон. Шахи на других полях модель размена не предсказывает.
+int exchange(const Board& board, Move move) {
+    int gain = value[board.victim(move)];
+    if (move.promotion) gain += value[move.promotion] - value[Pawn];
+    if (std::abs(board.at(move.from)) == King) return gain;
+    Board next = board.after(move);
+    Move reply = next.cheapestCapture(move.to);
+    return reply ? gain - std::max(0, exchange(next, reply)) : gain;
+}
+
 int evaluate(const Board& board) {
     Score score;
     Pawns pawns[2];
     Attack attacks[2];
     int bishops[2]{};
+    int material[2]{};
     int phase = 0;
     constexpr int weight[] = {0, 0, 1, 1, 2, 4, 0};
 
@@ -83,6 +113,7 @@ int evaluate(const Board& board) {
         int side = piece > 0 ? White : Black;
         int type = std::abs(piece);
         phase += weight[type];
+        if (type != King) material[indexOf(side)] += value[type];
         if (type == Pawn) pawns[indexOf(side)].record(fileOf(sq), rankOf(sq), side);
         if (type == Bishop) ++bishops[indexOf(side)];
     }
@@ -95,7 +126,8 @@ int evaluate(const Board& board) {
         int x = fileOf(sq), y = rankOf(sq);
         int f = x + 1;
         int rank = side == White ? y : 7 - y;
-        int center = std::min(x, 7 - x) + std::min(y, 7 - y); // от 0 до 6
+        int file = std::min(x, 7 - x);
+        int center = file + std::min(y, 7 - y); // от 0 до 6
         const Pawns& own = pawns[indexOf(side)];
         const Pawns& enemy = pawns[indexOf(-side)];
 
@@ -105,8 +137,7 @@ int evaluate(const Board& board) {
             moves = mobility(board, sq, type, side, attacks[indexOf(side)]);
         switch (type) {
             case Pawn: {
-                int central = (x == 3 || x == 4) && rank >= 3 ? 18 : 0;
-                score.add(side, 4 * center + central, 7 * rank);
+                score.add(side, pawnTable[rank][file], 7 * rank);
                 // Соседняя пешка защищает нашу по диагонали.
                 int behind = sq - side * 16;
                 if ((x > 0 && board.at(behind - 1) == side * Pawn)
@@ -120,13 +151,17 @@ int evaluate(const Board& board) {
                 if (!enemy.ahead(f - 1, y, side) && !enemy.ahead(f, y, side)
                     && !enemy.ahead(f + 1, y, side) && own.count[f] == 1) {
                     constexpr int bonus[] = {0, 4, 8, 18, 38, 80, 145, 0};
-                    score.add(side, bonus[rank] / 2, bonus[rank]);
+                    // Сравниваем, чей король раньше доберётся до поля
+                    // перед проходной. Заблокированная пешка менее опасна.
+                    int front = sq + side * 16;
+                    int lead = distance(board.king(-side), front) - distance(board.king(side), front);
+                    int support = std::max(0, rank - 2) * (3 * lead + (board.at(front) ? -6 : 3));
+                    score.add(side, bonus[rank] / 2, bonus[rank] + support);
                 }
                 break;
             }
             case Knight: {
-                score.add(side, 9 * center + 4 * moves - 50, 7 * center + 3 * moves - 40);
-                if (!rank) score.add(side, -12, 0);
+                score.add(side, knightTable[rank][file] + 4 * (moves - 4), 7 * center + 3 * moves - 40);
                 break;
             }
             case Bishop: {
@@ -150,9 +185,19 @@ int evaluate(const Board& board) {
                     int shield = sq + side * 16 + across;
                     if (!onBoard(shield)) continue;
                     if (board.at(shield) == side * Pawn) safety += 14;
-                    if (!own.count[f + across]) safety -= 16; // открытая для ладьи линия
+                    else if (onBoard(shield + side * 16) && board.at(shield + side * 16) == side * Pawn)
+                        safety += 6;
+                    // Если нет и чужой пешки, ладье проще ворваться по вертикали.
+                    if (!own.count[f + across]) safety -= enemy.count[f + across] ? 16 : 28;
                 }
-                score.add(side, safety, 12 * center);
+                int activity = 12 * center;
+                if (!material[indexOf(-side)] && material[indexOf(side)] >= value[Rook]) {
+                    // Для мата одинокому королю тесним его к краю и сближаем королей.
+                    int other = board.king(-side);
+                    int edge = std::min({fileOf(other), 7 - fileOf(other), rankOf(other), 7 - rankOf(other)});
+                    activity += 24 * (3 - edge) + 12 * (7 - distance(sq, other));
+                }
+                score.add(side, safety, activity);
                 break;
             }
         }

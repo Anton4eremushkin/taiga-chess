@@ -53,7 +53,9 @@ public:
 
     // Кандидаты учитывают геометрию фигур. Для проверки связок и шахов
     // достаточно посмотреть, уцелел ли наш король после хода.
-    std::vector<Move> candidates() const;
+    std::vector<Move> candidates(bool tacticalOnly = false) const;
+    bool hasLegalMove() const;
+    Move cheapestCapture(int target) const; // повторное взятие на занятом поле
     Board after(Move move) const;  // только для ходов из candidates()
     Board skipTurn() const;  // мысленный пропуск хода только внутри поиска
     bool hasNonPawnMaterial() const;

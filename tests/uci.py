@@ -24,12 +24,36 @@ def until(prefix):
 try:
     send("uci")
     handshake = until("uciok")
-    assert [s for s in handshake if s.startswith("id ")] == ["id name Taiga 1.1"], handshake
+    assert [s for s in handshake if s.startswith("id ")] == ["id name Taiga 1.2"], handshake
+    assert "option name OwnBook type check default true" in handshake, handshake
+    assert "option name Move Overhead type spin default 100 min 0 max 1000" in handshake
     send("setoption name Hash value 4")
     send("setoption name Move Overhead value 10")
     send("ucinewgame")
     send("isready")
     until("readyok")
+    clock = "go wtime 3000 btime 3000"
+    send("position startpos")
+    send(clock)
+    assert until("bestmove") == ["info string book e2e4", "bestmove e2e4"]
+    send("position startpos moves e2e4 c7c5")
+    send(clock)
+    assert until("bestmove") == ["info string book g1f3", "bestmove g1f3"]
+    for limit in ("depth 2", "nodes 250", "mate 1", "movetime 30", "searchmoves d2d4"):
+        send(clock + " " + limit)
+        answer = until("bestmove")
+        assert answer[0].startswith("info depth"), answer
+        if limit.startswith("searchmoves"):
+            assert answer[-1] == "bestmove d2d4", answer
+    send("position startpos moves g1f3 g8f6 f3g1 f6g8")
+    send(clock)
+    assert until("bestmove")[0].startswith("info depth")
+    send("position startpos")
+    send("setoption name OwnBook value false")
+    send(clock)
+    assert until("bestmove")[0].startswith("info depth")
+    send("setoption name OwnBook value true")
+    send("ucinewgame")
     send("position startpos moves f2f3 e7e5 g2g4")
     send("go depth 4")
     answer = until("bestmove")

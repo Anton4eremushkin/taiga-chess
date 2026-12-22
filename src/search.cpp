@@ -82,7 +82,12 @@ int Search::priority(const Board& board, Move move, Move hint, int ply) const {
     if (victim || move.promotion) {
         // MVV-LVA: в первую очередь берём дорогую фигуру дешёвой.
         int attacker = std::abs(board.at(move.from));
-        return 100000 + 16 * (value[victim] + value[move.promotion]) - value[attacker];
+        int order = 16 * (value[victim] + value[move.promotion]) - value[attacker];
+        // При равноценном обмене или взятии более дорогой фигуры
+        // ответное взятие обычно не опасно. SEE нужен в остальных случаях.
+        if (!move.promotion && attacker != King && value[attacker] > value[victim]
+            && exchange(board, move) < 0) return order - 100000;
+        return 100000 + order;
     }
     if (move == killers[ply][0]) return 90000;
     if (move == killers[ply][1]) return 80000;
@@ -127,13 +132,8 @@ int Search::negamax(const Board& board, int depth, int ply, int alpha, int beta,
     // все ответы. При пате оценка материала не имеет значения.
     bool tacticalOnly = horizon && !check;
     int best = tacticalOnly ? evaluate(board) : -Infinity;
-    auto candidates = board.candidates();
-    auto canMove = [&] {
-        return std::any_of(candidates.begin(), candidates.end(),
-            [&](Move m) { return board.after(m).legalAfterMove(); });
-    };
     if (tacticalOnly) {
-        if (!canMove()) return 0;
+        if (!board.hasLegalMove()) return 0;
         if (best >= beta) return best;
         alpha = std::max(alpha, best);
     }
@@ -146,18 +146,18 @@ int Search::negamax(const Board& board, int depth, int ply, int alpha, int beta,
         && board.hasNonPawnMaterial()) {
         int estimate = evaluate(board);
         if (depth <= 2 && estimate - 120 * depth >= beta)
-            return canMove() ? estimate - 120 * depth : 0;
-        if (canSkip && depth >= 3 && estimate >= beta && canMove()) {
+            return board.hasLegalMove() ? estimate - 120 * depth : 0;
+        if (canSkip && depth >= 3 && estimate >= beta && board.hasLegalMove()) {
             int score = -negamax(board.skipTurn(), depth - 3, ply + 1, -beta, 1 - beta, false);
             if (aborted) return 0;
             if (score >= beta) return beta;
         }
     }
 
+    auto candidates = board.candidates(tacticalOnly);
     std::vector<RankedMove> moves;
-    moves.reserve(tacticalOnly ? 8 : candidates.size());
+    moves.reserve(candidates.size());
     for (Move move : candidates) {
-        if (tacticalOnly && !board.victim(move) && !move.promotion) continue;
         if (ply == 0 && !allowed(limits, move)) continue;
         moves.push_back({move, priority(board, move, hint, ply)});
     }
@@ -174,8 +174,10 @@ int Search::negamax(const Board& board, int depth, int ply, int alpha, int beta,
         if (!next.legalAfterMove()) continue;
         // Мелкий выигрыш не перекроет отставание даже с запасом в две пешки.
         // Шахи и превращения опасны независимо от цены взятой фигуры.
-        if (tacticalOnly && !move.promotion && best + value[board.victim(move)] + 200 < alpha
-            && !next.inCheck()) continue;
+        if (tacticalOnly && !move.promotion && !next.inCheck()) {
+            if (candidate.priority < 0) continue; // убыточный размен по SEE
+            if (best + value[board.victim(move)] + 200 < alpha) continue;
+        }
         bool quiet = !move.promotion && !board.victim(move);
         int score;
         if (searched == 0 || horizon) {
@@ -279,7 +281,17 @@ Result Search::run(const Board& root, const History& previous, const Limits& opt
     rootBest = result.best;
     for (int depth = 1; depth <= limits.depth; ++depth) {
         iterationDepth = depth;
-        int score = negamax(root, depth, 0, -Infinity, Infinity);
+        // Aspiration window. На соседних глубинах оценка обычно близка.
+        // Узкое окно ускоряет отсечения. При выходе за любую границу
+        // знаем только неравенство, поэтому пересчитываем с полным окном.
+        int alpha = -Infinity, beta = Infinity;
+        if (depth >= 4) {
+            alpha = result.score - 40;
+            beta = result.score + 40;
+        }
+        int score = negamax(root, depth, 0, alpha, beta);
+        if (!aborted && (score <= alpha || score >= beta))
+            score = negamax(root, depth, 0, -Infinity, Infinity);
         if (aborted) break;
         result = {rootBest, score, depth, nodes, elapsed(), variation(root, depth)};
         if (report) report(result);

@@ -12,7 +12,7 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-add_library(chess_core src/board.cpp src/evaluate.cpp src/search.cpp)
+add_library(chess_core src/board.cpp src/book.cpp src/evaluate.cpp src/search.cpp)
 target_include_directories(chess_core PUBLIC src)
 add_executable(taiga src/main.cpp)
 target_link_libraries(taiga PRIVATE chess_core Threads::Threads)
