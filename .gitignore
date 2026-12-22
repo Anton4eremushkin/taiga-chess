@@ -1,0 +1,7 @@
+/build*/
+/taiga
+/taiga.exe
+*.pgn
+/*.tar.gz
+__pycache__/
+*.pyc

@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.16)
+project(Taiga LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+find_package(Threads REQUIRED)
+
+if(MSVC)
+    add_compile_options(/W4 /utf-8)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+add_library(chess_core src/board.cpp src/evaluate.cpp src/search.cpp)
+target_include_directories(chess_core PUBLIC src)
+add_executable(taiga src/main.cpp)
+target_link_libraries(taiga PRIVATE chess_core Threads::Threads)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(chess_tests tests/tests.cpp)
+    target_link_libraries(chess_tests PRIVATE chess_core)
+    add_test(NAME rules_and_search COMMAND chess_tests)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME uci COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/uci.py $<TARGET_FILE:taiga>)
+        set_tests_properties(uci PROPERTIES TIMEOUT 20)
+    endif()
+endif()
